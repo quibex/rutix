@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from rutix.bot.handlers.meds import cb_med_taken, cmd_meds
+from rutix.bot.handlers.meds import cb_med_taken, cmd_meds, msg_add_reminder
 from rutix.db.models import MedActive, MedicationLog
 from rutix.jobs.med_reminder import ALL_DONE_TEXT, CB_PREFIX
 
@@ -189,3 +189,52 @@ async def test_cb_med_taken_malformed_callback_alerts(session):
 
     cb.answer.assert_awaited_once()
     assert cb.answer.call_args.kwargs.get("show_alert") is True
+
+
+def _add_reminder_state(slug: str, name: str, dose: str):
+    state = MagicMock()
+    state.get_data = AsyncMock(return_value={"slug": slug, "name": name, "dose": dose})
+    state.clear = AsyncMock()
+    return state
+
+
+async def test_add_med_again_after_archive_reactivates_it(fake_message, fake_settings, session):
+    """Re-adding a med that was archived earlier used to crash on the primary key
+    (same slug) — the bot went silent and got stuck in the "time" step."""
+    session.add(
+        MedActive(
+            key="atarax",
+            name="Атаракс",
+            column_label="Атаракс",
+            current_dose="25",
+            started_at=date(2026, 5, 1),
+            archived_at=date(2026, 6, 1),
+            reminder_time="21:00",
+        )
+    )
+    await session.commit()
+
+    fake_message.text = "09:00"
+    state = _add_reminder_state("atarax", "Атаракс", "12.5")
+    await msg_add_reminder(fake_message, state, fake_settings, _session_factory_for(session))
+
+    med = await session.get(MedActive, "atarax")
+    await session.refresh(med)
+    assert med.archived_at is None
+    assert med.current_dose == "12.5"
+    assert med.reminder_time == "09:00"
+    assert med.started_at != date(2026, 5, 1)
+    state.clear.assert_awaited_once()
+    assert "Добавил" in fake_message.answer.call_args.args[0]
+
+
+async def test_add_new_med_inserts_row(fake_message, fake_settings, session):
+    fake_message.text = "9:05"
+    state = _add_reminder_state("atarax", "Атаракс", "25")
+    await msg_add_reminder(fake_message, state, fake_settings, _session_factory_for(session))
+
+    med = await session.get(MedActive, "atarax")
+    assert med is not None
+    assert med.reminder_time == "09:05"
+    assert med.archived_at is None
+    state.clear.assert_awaited_once()
