@@ -235,16 +235,27 @@ async def msg_add_reminder(
     data = await state.get_data()
     today = datetime.now(ZoneInfo(settings.tz)).date()
     async with session_factory() as session:
-        session.add(
-            MedActive(
-                key=data["slug"],
-                name=data["name"],
-                column_label=data["name"],
-                current_dose=data["dose"],
-                started_at=today,
-                reminder_time=reminder_time,
+        med = await session.get(MedActive, data["slug"])
+        if med is None:
+            session.add(
+                MedActive(
+                    key=data["slug"],
+                    name=data["name"],
+                    column_label=data["name"],
+                    current_dose=data["dose"],
+                    started_at=today,
+                    reminder_time=reminder_time,
+                )
             )
-        )
+        else:
+            # Same slug was archived earlier: the key is the primary key, so a
+            # second INSERT would fail. Bring the old row back instead — it also
+            # keeps the medication_log history under one key.
+            med.name = data["name"]
+            med.current_dose = data["dose"]
+            med.started_at = today
+            med.archived_at = None
+            med.reminder_time = reminder_time
         await session.commit()
     await state.clear()
     tail = f", напомню в {reminder_time}" if reminder_time else ", без напоминания"
